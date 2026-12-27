@@ -80,20 +80,43 @@ function setSession(res, u) {
   res.setHeader('Set-Cookie', `sobrou_session=${t}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${60*60*24*30}${APP_URL.startsWith('https') ? '; Secure' : ''}`);
 }
 
-// ---------- e-mail (Resend opcional; sem env, só log) ----------
+// ---------- e-mail (Brevo > Resend > log; erro nunca quebra o webhook) ----------
+function emailFromAddress() {
+  const raw = (process.env.EMAIL_FROM || '').trim();
+  const m = raw.match(/<([^>]+)>/);
+  return (m ? m[1] : raw).trim();
+}
+function emailConfigured() {
+  return Boolean((process.env.BREVO_API_KEY && emailFromAddress()) || process.env.RESEND_API_KEY);
+}
 async function sendWelcome(u, link) {
   const subject = 'Seu acesso ao Sobrou chegou 💚';
   const html = `<p>Olá${u.name ? ' ' + u.name : ''}!</p><p>Seu acesso ao <b>Sobrou</b> está liberado.</p><p><a href="${link}">Clique aqui para criar sua senha e entrar</a></p><p>O link vale por 7 dias. Depois é só entrar com seu e-mail e senha.</p>`;
+  // 1) Brevo (plano free, remetente verificado sem domínio próprio)
+  if (process.env.BREVO_API_KEY && emailFromAddress()) {
+    try {
+      const r = await fetch(process.env.BREVO_API_URL || 'https://api.brevo.com/v3/smtp/email', { method: 'POST',
+        headers: { 'api-key': process.env.BREVO_API_KEY, 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ sender: { name: 'Sobrou', email: emailFromAddress() },
+          to: [{ email: u.email, ...(u.name ? { name: u.name } : {}) }], subject, htmlContent: html }) });
+      console.log('[sobrou] e-mail de acesso (Brevo) para', u.email, 'status', r.status);
+      if (r.ok) return true;
+      console.error('[sobrou] Brevo recusou o e-mail, status', r.status);
+    } catch (e) { console.error('[sobrou] falha e-mail Brevo:', e.message); }
+  }
+  // 2) Resend (alternativa)
   if (process.env.RESEND_API_KEY) {
     try {
       const r = await fetch('https://api.resend.com/emails', { method: 'POST',
         headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ from: process.env.EMAIL_FROM || 'Sobrou <onboarding@resend.dev>', to: u.email, subject, html }) });
-      console.log('[sobrou] e-mail de acesso para', u.email, 'status', r.status);
-      return r.ok;
-    } catch (e) { console.error('[sobrou] falha e-mail:', e.message); }
+      console.log('[sobrou] e-mail de acesso (Resend) para', u.email, 'status', r.status);
+      if (r.ok) return true;
+      console.error('[sobrou] Resend recusou o e-mail, status', r.status);
+    } catch (e) { console.error('[sobrou] falha e-mail Resend:', e.message); }
   }
-  console.log(`[sobrou] (sem RESEND_API_KEY) link de primeiro acesso de ${u.email}: ${link}`);
+  // 3) Sem provedor (ou todos falharam): log para recuperação manual
+  console.log(`[sobrou] (sem e-mail enviado) link de primeiro acesso de ${u.email}: ${link}`);
   return false;
 }
 
@@ -152,7 +175,7 @@ async function handleWebhook(req, res, url) {
     if (orderId) db.processed.push(dedupeKey);
     save();
     // link só volta na resposta quando não há e-mail configurado (teste manual). Ver README.
-    return send(res, 200, { ok:true, action:'activated', email, plan:u.plan, modules:u.modules, ...(link && !process.env.RESEND_API_KEY ? { firstAccessLink: link } : {}) });
+    return send(res, 200, { ok:true, action:'activated', email, plan:u.plan, modules:u.modules, ...(link && !emailConfigured() ? { firstAccessLink: link } : {}) });
   }
   if (revoked) {
     if (u) { u.blocked = true; Object.keys(db.sessions).forEach(t => { if (db.sessions[t] === u.id) delete db.sessions[t]; }); }
