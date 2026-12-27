@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sobrou — Seu dinheiro, sobrando todo mês</title>
+<link rel="icon" href="/logo.png">
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#07130c;color:#eafff0}
+a{color:#39ff6a}button{cursor:pointer}
+.wrap{max-width:960px;margin:0 auto;padding:16px 16px 96px}
+.card{background:#0d2016;border:1px solid rgba(57,255,106,.22);border-radius:18px;padding:18px;margin:12px 0}
+.btn{background:#39ff6a;color:#04140a;border:0;border-radius:999px;padding:12px 20px;font-weight:700;font-size:15px}
+.btn.ghost{background:transparent;color:#39ff6a;border:1px solid rgba(57,255,106,.5)}
+.btn.small{padding:7px 13px;font-size:13px}
+input,select{width:100%;padding:12px;border-radius:12px;border:1px solid rgba(255,255,255,.18);background:#0a1a10;color:#eafff0;margin:6px 0 12px;font-size:15px}
+label{font-size:13px;color:#9fd8ae}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+.big{font-size:30px;font-weight:800}.muted{color:#9fd8ae;font-size:13px}
+.pos{color:#39ff6a}.neg{color:#ff7a7a}
+nav{position:fixed;bottom:0;left:0;right:0;background:rgba(7,19,12,.96);border-top:1px solid rgba(57,255,106,.25);display:flex;overflow-x:auto;padding:8px;gap:6px;z-index:5}
+nav button{background:transparent;border:0;color:#c9f5d4;padding:9px 12px;border-radius:999px;white-space:nowrap;font-size:13px}
+nav button.on{background:#39ff6a;color:#04140a;font-weight:700}
+.row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid rgba(255,255,255,.07)}
+.bar{height:10px;background:rgba(255,255,255,.1);border-radius:99px;overflow:hidden}.bar i{display:block;height:100%;background:#39ff6a}
+.center{text-align:center}.logo{width:92px;height:92px;border-radius:50%;object-fit:cover}
+h1{font-size:24px}h2{font-size:18px;margin:4px 0 10px}
+.err{color:#ff9a9a;min-height:18px;font-size:14px}
+</style></head><body>
+<div class="wrap" id="app"></div>
+<nav id="nav" style="display:none"></nav>
+<script>
+const $=s=>document.querySelector(s);
+const fmt=v=>(Number(v)||0).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+let user=null, view='dashboard', month=new Date().toISOString().slice(0,7), cache={};
+const CATS=['Moradia','Mercado','Transporte','Saúde','Lazer','Assinaturas','Trabalho','Outros'];
+const MODULES=[['dashboard','Início'],['entries','Lançamentos'],['fixed','Contas fixas'],['annual','Ano'],
+ ['goals','Metas'],['investments','Investimentos'],['cards','Cartão'],['debts','Dívidas'],['couple','Casal'],['driver','Motorista'],['accounts','Contas e bancos']];
+const COMPLETO=['goals','investments','cards','debts','couple','driver','accounts'];
+const FIELDS={goals:[['name','Nome da meta','text'],['target','Valor da meta (R$)','number'],['saved','Já guardado (R$)','number']],
+ investments:[['name','Onde está investido','text'],['amount','Valor atual (R$)','number']],
+ cards:[['name','Cartão','text'],['limit','Limite (R$)','number'],['bill','Fatura atual (R$)','number']],
+ debts:[['name','Dívida','text'],['total','Valor total (R$)','number'],['paid','Já pago (R$)','number']],
+ couple:[['name','Descrição','text'],['amount','Valor (R$)','number'],['who','Quem pagou','text']],
+ driver:[['name','Descrição (corrida, combustível...)','text'],['amount','Valor (R$)','number'],['kind','Tipo: ganho ou gasto','text']],
+ accounts:[['name','Banco / conta','text'],['balance','Saldo (R$)','number']]};
+const TITLES={goals:'Metas e reserva',investments:'Investimentos',cards:'Cartão de crédito',debts:'Dívidas',couple:'Finanças do casal',driver:'Modo motorista',accounts:'Contas e bancos'};
+
+async function api(path,opts={}){const r=await fetch(path,{headers:{'Content-Type':'application/json'},...opts});
+ const d=await r.json().catch(()=>({})); if(!r.ok) throw new Error(d.error||'Erro'); return d;}
+async function load(col){ if(!cache[col]) cache[col]=(await api('/api/data/'+col)).items; return cache[col]; }
+
+function authScreen(mode){
+ $('#nav').style.display='none';
+ const first=new URLSearchParams(location.search).get('token');
+ $('#app').innerHTML=`<div class="center" style="margin-top:36px"><img class="logo" src="/logo.png" alt="Sobrou">
+ <h1>Sobrou</h1><p class="muted">Seu dinheiro, sobrando todo mês.</p></div>
+ <div class="card" style="max-width:420px;margin:16px auto">
+ ${first?`<h2>Crie sua senha</h2><label>Nova senha</label><input id="pass" type="password" autocomplete="new-password">
+  <button class="btn" style="width:100%" onclick="firstAccess()">Entrar no Sobrou</button>`
+ : mode==='register'
+ ?`<h2>Criar conta</h2><label>Nome</label><input id="name"><label>E-mail</label><input id="email" type="email">
+   <label>Senha</label><input id="pass" type="password"><button class="btn" style="width:100%" onclick="register()">Criar conta</button>
+   <p class="muted center">Já tem conta? <a href="#" onclick="authScreen('login');return false">Entrar</a></p>`
+ :`<h2>Entrar</h2><label>E-mail</label><input id="email" type="email"><label>Senha</label><input id="pass" type="password">
+   <button class="btn" style="width:100%" onclick="login()">Entrar</button>
+   <p class="muted center">Comprou e ainda não tem senha? Use o link do e-mail de acesso.</p>`}
+ <p class="err" id="err"></p></div>`;
+}
+async function login(){try{user=(await api('/api/login',{method:'POST',body:JSON.stringify({email:$('#email').value,password:$('#pass').value})})).user;cache={};render();}
+ catch(e){$('#err').textContent=e.message}}
+async function register(){try{user=(await api('/api/register',{method:'POST',body:JSON.stringify({name:$('#name').value,email:$('#email').value,password:$('#pass').value})})).user;cache={};render();}
+ catch(e){$('#err').textContent=e.message}}
+async function firstAccess(){try{const t=new URLSearchParams(location.search).get('token');
+ user=(await api('/api/first-access',{method:'POST',body:JSON.stringify({token:t,password:$('#pass').value})})).user;
+ history.replaceState({},'','/');cache={};render();}catch(e){$('#err').textContent=e.message}}
+async function logout(){await api('/api/logout',{method:'POST'});user=null;authScreen('login');}
+
+function nav(){const n=$('#nav');n.style.display='flex';
+ n.innerHTML=MODULES.map(([v,t])=>`<button class="${view===v?'on':''}" onclick="go('${v}')">${t}${COMPLETO.includes(v)&&user.plan!=='completo'?' 🔒':''}</button>`).join('')
+ +`<button onclick="logout()">Sair</button>`;}
+function go(v){view=v;render();}
+function header(){return `<div class="row" style="border:0"><div style="display:flex;align-items:center;gap:10px">
+ <img src="/logo.png" style="width:40px;height:40px;border-radius:50%;object-fit:cover"><b>Sobrou</b>
+ <span class="muted">${user.plan==='completo'?'Completo':'Essencial'}</span></div>
+ <input type="month" value="${month}" style="width:auto;margin:0" onchange="month=this.value;render()"></div>`;}
+
+async function render(){ if(!user) return authScreen('login'); nav();
+ if(COMPLETO.includes(view)&&user.plan!=='completo'&&!user.modules.includes({debts:'dividas',cards:'cartao',driver:'motorista'}[view])){
+  $('#app').innerHTML=header()+`<div class="card center"><h2>${TITLES[view]} é do Sobrou Completo</h2>
+  <p class="muted">Metas, reserva, investimentos, cartão, dívidas, casal, motorista e contas e bancos — tudo num lugar só, pagamento único.</p>
+  <p><a class="btn" style="display:inline-block;text-decoration:none" href="${user.checkoutCompleto}">Quero o Completo — R$ 49,90</a></p></div>`;return;}
+ try{ $('#app').innerHTML=header()+await VIEWS[view](); }
+ catch(e){ $('#app').innerHTML=header()+`<div class="card"><p class="err">${esc(e.message)}</p></div>`; }
+}
+
+const VIEWS={
+ async dashboard(){const es=(await load('entries')).filter(e=>(e.date||'').startsWith(month));
+  const inc=es.filter(e=>e.type==='in').reduce((s,e)=>s+ +e.amount,0), out=es.filter(e=>e.type==='out').reduce((s,e)=>s+ +e.amount,0);
+  const bal=inc-out, pct=inc?Math.max(0,Math.round(bal/inc*100)):0;
+  const byCat={}; es.filter(e=>e.type==='out').forEach(e=>byCat[e.category||'Outros']=(byCat[e.category||'Outros']||0)+ +e.amount);
+  const top=Object.entries(byCat).sort((a,b)=>b[1]-a[1]).slice(0,5);
+  return `<div class="card"><div class="muted">Saldo do mês</div><div class="big ${bal>=0?'pos':'neg'}">${fmt(bal)}</div>
+   <div class="bar" style="margin:12px 0"><i style="width:${Math.min(100,pct)}%"></i></div>
+   <div class="muted">Você guardou ${pct}% do que entrou</div></div>
+   <div class="grid"><div class="card"><div class="muted">Entradas</div><div class="big pos">${fmt(inc)}</div></div>
+   <div class="card"><div class="muted">Saídas</div><div class="big neg">${fmt(out)}</div></div></div>
+   <div class="card"><h2>Para onde o dinheiro foi</h2>${top.length?top.map(([c,v])=>
+    `<div class="row"><span>${esc(c)}</span><b>${fmt(v)}</b></div><div class="bar"><i style="width:${out?Math.round(v/out*100):0}%"></i></div>`).join('')
+    :'<p class="muted">Nenhum gasto lançado neste mês ainda. Lance o primeiro em Lançamentos.</p>'}</div>`;},
+ async entries(){const es=(await load('entries')).filter(e=>(e.date||'').startsWith(month)).sort((a,b)=>(b.date||'').localeCompare(a.date||''));
+  return `<div class="card"><h2>Novo lançamento</h2>
+   <label>Descrição</label><input id="d" placeholder="Ex.: mercado, salário">
+   <div class="grid"><div><label>Valor (R$)</label><input id="a" type="number" step="0.01" inputmode="decimal"></div>
+   <div><label>Data</label><input id="dt" type="date" value="${new Date().toISOString().slice(0,10)}"></div></div>
+   <div class="grid"><div><label>Tipo</label><select id="t"><option value="out">Gasto</option><option value="in">Entrada</option></select></div>
+   <div><label>Categoria</label><select id="c">${CATS.map(c=>`<option>${c}</option>`).join('')}</select></div></div>
+   <button class="btn" onclick="addEntry()">Lançar</button></div>
+   <div class="card"><h2>Lançamentos do mês</h2>${es.length?es.map(e=>`<div class="row">
+    <span>${esc(e.description)}<br><span class="muted">${esc(e.date)} · ${esc(e.category||'')}</span></span>
+    <span><b class="${e.type==='in'?'pos':'neg'}">${e.type==='in'?'+':'−'} ${fmt(e.amount)}</b>
+    <button class="btn ghost small" onclick="del('entries','${e.id}')">Excluir</button></span></div>`).join('')
+    :'<p class="muted">Nada por aqui ainda.</p>'}</div>`;},
+ async fixed(){const fs=await load('fixed');const total=fs.reduce((s,f)=>s+ +f.amount,0);
+  return `<div class="card"><h2>Contas fixas</h2><p class="muted">Total por mês: <b>${fmt(total)}</b></p>
+   <label>Nome</label><input id="d" placeholder="Ex.: aluguel, internet">
+   <div class="grid"><div><label>Valor (R$)</label><input id="a" type="number" step="0.01"></div>
+   <div><label>Dia do vencimento</label><input id="due" type="number" min="1" max="31"></div></div>
+   <button class="btn" onclick="addFixed()">Adicionar conta fixa</button>
+   ${fs.map(f=>`<div class="row"><span>${esc(f.name)}<br><span class="muted">vence dia ${esc(f.dueDay||'-')}</span></span>
+    <span><b>${fmt(f.amount)}</b> <button class="btn ghost small" onclick="payFixed('${f.id}')">Lançar no mês</button>
+    <button class="btn ghost small" onclick="del('fixed','${f.id}')">Excluir</button></span></div>`).join('')}</div>`;},
+ async annual(){const es=await load('entries');const year=month.slice(0,4);
+  const rows=Array.from({length:12},(_,i)=>{const m=year+'-'+String(i+1).padStart(2,'0');
+   const inc=es.filter(e=>e.type==='in'&&(e.date||'').startsWith(m)).reduce((s,e)=>s+ +e.amount,0);
+   const out=es.filter(e=>e.type==='out'&&(e.date||'').startsWith(m)).reduce((s,e)=>s+ +e.amount,0);
+   return `<div class="row"><span>${m}</span><span class="muted">entrou ${fmt(inc)} · saiu ${fmt(out)}</span><b class="${inc-out>=0?'pos':'neg'}">${fmt(inc-out)}</b></div>`;});
+  return `<div class="card"><h2>Visão anual ${year}</h2>${rows.join('')}</div>`;}
+};
+for(const col of COMPLETO){ VIEWS[col]=async()=>{const items=await load(col);const fields=FIELDS[col];
+ return `<div class="card"><h2>${TITLES[col]}</h2>
+ ${fields.map(([k,l,t])=>`<label>${l}</label><input id="f_${k}" type="${t}" ${t==='number'?'step="0.01"':''}>`).join('')}
+ <button class="btn" onclick="addItem('${col}')">Adicionar</button></div>
+ <div class="card">${items.length?items.map(it=>`<div class="row"><span>${fields.map(([k,l,t])=>
+   it[k]!==undefined&&it[k]!==''?`<span class="muted">${l.split(' (')[0]}:</span> ${t==='number'?fmt(it[k]):esc(it[k])}`:'').filter(Boolean).join('<br>')}
+   ${col==='goals'&&+it.target?`<div class="bar" style="margin-top:8px"><i style="width:${Math.min(100,Math.round((+it.saved||0)/+it.target*100))}%"></i></div>`:''}</span>
+   <button class="btn ghost small" onclick="del('${col}','${it.id}')">Excluir</button></div>`).join('')
+  :'<p class="muted">Nada cadastrado ainda.</p>'}</div>`;};}
+
+async function addEntry(){const amount=parseFloat($('#a').value);if(!$('#d').value||!(amount>0))return alert('Preencha descrição e valor.');
+ await api('/api/data/entries',{method:'POST',body:JSON.stringify({description:$('#d').value,amount,date:$('#dt').value,type:$('#t').value,category:$('#c').value})});
+ delete cache.entries;render();}
+async function addFixed(){const amount=parseFloat($('#a').value);if(!$('#d').value||!(amount>0))return alert('Preencha nome e valor.');
+ await api('/api/data/fixed',{method:'POST',body:JSON.stringify({name:$('#d').value,amount,dueDay:$('#due').value})});
+ delete cache.fixed;render();}
+async function payFixed(idv){const f=(await load('fixed')).find(x=>x.id===idv);
+ await api('/api/data/entries',{method:'POST',body:JSON.stringify({description:f.name,amount:+f.amount,date:month+'-'+String(f.dueDay||1).padStart(2,'0'),type:'out',category:'Moradia'})});
+ delete cache.entries;alert('Lançado no mês.');}
+async function addItem(col){const body={};for(const [k,,t] of FIELDS[col]){const v=$('#f_'+k).value;body[k]=t==='number'?parseFloat(v)||0:v;}
+ if(!body.name)return alert('Preencha o primeiro campo.');
+ await api('/api/data/'+col,{method:'POST',body:JSON.stringify(body)});delete cache[col];render();}
+async function del(col,idv){if(!confirm('Excluir?'))return;await api(`/api/data/${col}/${idv}`,{method:'DELETE'});delete cache[col];render();}
+
+(async()=>{try{user=(await api('/api/me')).user;render();}catch{authScreen('login');}})();
+</script></body></html>
