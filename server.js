@@ -315,7 +315,7 @@ const server = http.createServer(async (req, res) => {
       }
     }
     // estáticos / SPA
-    let file = p === '/' || p === '/primeiro-acesso' ? 'index.html' : p.slice(1);
+    let file = p === '/' || p === '/primeiro-acesso' ? 'index.html' : p === '/vendas' ? 'vendas.html' : p.slice(1);
     const fp = path.join(__dirname, 'public', file);
     if (fp.startsWith(path.join(__dirname, 'public')) && fs.existsSync(fp) && fs.statSync(fp).isFile()) {
       res.writeHead(200, { 'Content-Type': (MIME[path.extname(fp)] || 'application/octet-stream') + (path.extname(fp)==='.png'?'':'; charset=utf-8') });
