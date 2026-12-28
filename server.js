@@ -239,7 +239,7 @@ async function handleKirvanoWebhook(req, res, url) {
 }
 
 // ---------- servidor ----------
-const MIME = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css', '.png':'image/png', '.svg':'image/svg+xml' };
+const MIME = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css', '.png':'image/png', '.ico':'image/x-icon', '.svg':'image/svg+xml' };
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
   const p = url.pathname;
@@ -318,7 +318,7 @@ const server = http.createServer(async (req, res) => {
     let file = p === '/' || p === '/primeiro-acesso' ? 'index.html' : p === '/vendas' ? 'vendas.html' : p.slice(1);
     const fp = path.join(__dirname, 'public', file);
     if (fp.startsWith(path.join(__dirname, 'public')) && fs.existsSync(fp) && fs.statSync(fp).isFile()) {
-      res.writeHead(200, { 'Content-Type': (MIME[path.extname(fp)] || 'application/octet-stream') + (path.extname(fp)==='.png'?'':'; charset=utf-8') });
+      res.writeHead(200, { 'Content-Type': (MIME[path.extname(fp)] || 'application/octet-stream') + (['.png','.ico'].includes(path.extname(fp))?'':'; charset=utf-8') });
       return res.end(fs.readFileSync(fp));
     }
     return send(res, 404, { error:'não encontrado' });
