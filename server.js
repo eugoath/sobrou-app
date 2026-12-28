@@ -6,9 +6,12 @@ const crypto = require('crypto');
 
 const PORT = process.env.PORT || 3000;
 const APP_URL = (process.env.APP_URL || `http://localhost:${PORT}`).replace(/\/$/, '');
-const CHECKOUT_COMPLETO = 'https://pay.kiwify.com.br/p73hOTh';
+const CHECKOUT_COMPLETO = process.env.CHECKOUT_COMPLETO_URL || 'https://pay.kiwify.com.br/p73hOTh'; // trocar pela URL Kirvano quando criada
+const CHECKOUT_MOTORISTA = process.env.CHECKOUT_MOTORISTA_URL || ''; // checkout do bump Motorista; vazio = sem botão (não inventar URL)
 const COLLECTIONS = ['entries','fixed','goals','investments','cards','debts','couple','driver','accounts'];
-const COMPLETO_ONLY = ['goals','investments','cards','debts','couple','driver','accounts'];
+// Completo NÃO inclui Motorista (decisão 27/12/2026, espelhando a concorrente):
+// Motorista é order bump (R$ 14,90) nos dois checkouts e libera o módulo em qualquer plano.
+const COMPLETO_ONLY = ['goals','investments','cards','debts','couple','accounts'];
 const MODULE_OF = { debts:'dividas', cards:'cartao', driver:'motorista' };
 
 // ---------- armazenamento: Postgres (produção) ou arquivo local (dev/teste) ----------
@@ -51,12 +54,12 @@ function newUser(email, name) {
   COLLECTIONS.forEach(c => u.data[c] = []);
   return u;
 }
-function publicUser(u) { return { id:u.id, email:u.email, name:u.name, plan:u.plan, modules:u.modules, blocked:u.blocked, checkoutCompleto: CHECKOUT_COMPLETO }; }
+function publicUser(u) { return { id:u.id, email:u.email, name:u.name, plan:u.plan, modules:u.modules, blocked:u.blocked, checkoutCompleto: CHECKOUT_COMPLETO, checkoutMotorista: CHECKOUT_MOTORISTA }; }
 function hasAccess(u, col) {
-  if (!COMPLETO_ONLY.includes(col)) return true;
-  if (u.plan === 'completo') return true;
+  if (u.plan === 'completo' && COMPLETO_ONLY.includes(col)) return true;
   const m = MODULE_OF[col];
-  return !!(m && u.modules.includes(m));
+  if (m) return u.modules.includes(m); // bump libera o módulo avulso (Motorista inclusive no Completo)
+  return !COMPLETO_ONLY.includes(col);
 }
 function send(res, code, body, type = 'application/json') {
   const b = type === 'application/json' ? JSON.stringify(body) : body;
@@ -120,23 +123,68 @@ async function sendWelcome(u, link) {
   return false;
 }
 
-// ---------- webhook Kiwify ----------
-function mapProduct(name, price) {
+// ---------- webhooks de checkout (Kirvano principal; Kiwify mantido) ----------
+function parsePrice(v) {
+  if (typeof v === 'number') return v;
+  if (typeof v !== 'string') return 0;
+  // Kirvano manda texto "R$ 1.234,56"; aceita também "49.90"
+  const t = v.replace(/[^\d.,-]/g, '');
+  if (!t) return 0;
+  return Number(t.includes(',') ? t.replace(/\./g, '').replace(',', '.') : t) || 0;
+}
+function mapProduct(name, price, isBump) {
   const n = (name || '').toLowerCase();
-  const env = (k, d) => (process.env[k] || d).toLowerCase();
-  if (n.includes(env('KIWIFY_PRODUCT_COMPLETO','sobrou completo')) || n.includes('completo')) return { plan:'completo' };
-  if (n.includes(env('KIWIFY_PRODUCT_DIVIDAS','dívidas')) || n.includes('divida')) return { module:'dividas' };
-  if (n.includes(env('KIWIFY_PRODUCT_CARTAO','cartão')) || n.includes('cartao')) return { module:'cartao' };
-  if (n.includes(env('KIWIFY_PRODUCT_MOTORISTA','motorista'))) return { module:'motorista' };
-  if (n.includes(env('KIWIFY_PRODUCT_ESSENCIAL','sobrou essencial')) || n.includes('essencial') || n.includes('sobrou')) return { plan:'essencial' };
-  const p = Number(price) || 0;
+  const env = (k, d) => (process.env['KIRVANO_' + k] || process.env['KIWIFY_' + k] || d).toLowerCase();
+  // Upsell de upgrade Essencial→Completo (R$ 20,00): ativa Completo sem Motorista,
+  // mesmo sem Essencial prévio no banco — quem pagou, recebe.
+  if (n.includes('upgrade') && n.includes('completo')) return { plan:'completo' };
+  if (n.includes(env('PRODUCT_COMPLETO','sobrou completo')) || n.includes('completo')) return { plan:'completo' };
+  if (n.includes(env('PRODUCT_DIVIDAS','dívidas')) || n.includes('divida')) return { module:'dividas' };
+  if (n.includes(env('PRODUCT_CARTAO','cartão')) || n.includes('cartao')) return { module:'cartao' };
+  if (n.includes(env('PRODUCT_MOTORISTA','motorista'))) return { module:'motorista' };
+  const p = parsePrice(price);
+  if (!isBump && Math.abs(p - 20.00) < 0.01) return { plan:'completo' }; // upgrade R$ 20 (produto principal; bumps são 9,90/14,90)
+  if (n.includes(env('PRODUCT_ESSENCIAL','sobrou essencial')) || n.includes('essencial') || n.includes('sobrou')) return { plan:'essencial' };
   if (Math.abs(p - 49.90) < 0.01) return { plan:'completo' };
   if (Math.abs(p - 29.90) < 0.01) return { plan:'essencial' };
   if (Math.abs(p - 14.90) < 0.01) return { module:'motorista' };
   if (Math.abs(p - 9.90) < 0.01) return { module:'dividas' };
   return null;
 }
-async function handleWebhook(req, res, url) {
+// Aplica compra/revogação de um ou mais itens (produto principal + order bumps).
+async function applyPurchase({ email, name, items, approved, revoked, dedupeKey }) {
+  if (dedupeKey && db.processed.includes(dedupeKey)) return { code:200, body:{ ok:true, duplicate:true } };
+  let u = db.users.find(x => x.email === email);
+  if (approved) {
+    let isNew = false;
+    if (!u) { u = newUser(email, name); db.users.push(u); isNew = true; }
+    u.blocked = false;
+    for (const it of items) {
+      const mapped = mapProduct(it.name, it.price, it.isBump);
+      if (mapped?.plan === 'completo') u.plan = 'completo';
+      else if (mapped?.plan === 'essencial' && u.plan !== 'completo') u.plan = 'essencial';
+      if (mapped?.module && !u.modules.includes(mapped.module)) u.modules.push(mapped.module);
+    }
+    let link = null;
+    if (isNew || !u.passHash) {
+      u.resetToken = token(); u.resetExp = Date.now() + 7*24*60*60*1000;
+      link = `${APP_URL}/primeiro-acesso?token=${u.resetToken}`;
+      await sendWelcome(u, link);
+    }
+    if (dedupeKey) db.processed.push(dedupeKey);
+    save();
+    // link só volta na resposta quando não há e-mail configurado (teste manual). Ver README.
+    return { code:200, body:{ ok:true, action:'activated', email, plan:u.plan, modules:u.modules, ...(link && !emailConfigured() ? { firstAccessLink: link } : {}) } };
+  }
+  if (revoked) {
+    if (u) { u.blocked = true; Object.keys(db.sessions).forEach(t => { if (db.sessions[t] === u.id) delete db.sessions[t]; }); }
+    if (dedupeKey) db.processed.push(dedupeKey);
+    save();
+    return { code:200, body:{ ok:true, action:'blocked', email } };
+  }
+  return { code:200, body:{ ok:true, action:'ignored' } };
+}
+async function handleWebhook(req, res, url) { // Kiwify (legado, mantido)
   const body = await readBody(req);
   const expected = process.env.KIWIFY_WEBHOOK_TOKEN;
   if (expected) {
@@ -150,40 +198,44 @@ async function handleWebhook(req, res, url) {
   const price = body.Commissions?.charge_amount ?? body.price ?? body.amount ?? body.Product?.price;
   const orderId = String(body.order_id || body.id || body.order_ref || '');
   if (!email) return send(res, 400, { ok:false, error:'e-mail não encontrado no payload' });
-
-  const dedupeKey = `${orderId}:${status}:${prodName}`;
-  if (orderId && db.processed.includes(dedupeKey)) return send(res, 200, { ok:true, duplicate:true });
-
   const approved = ['paid','approved','completed','order_approved','compra_aprovada'].some(s => status.includes(s));
   const revoked = ['refunded','refund','chargeback','canceled','cancelled','reembolso'].some(s => status.includes(s));
-  let u = db.users.find(x => x.email === email);
-  const mapped = mapProduct(prodName, price);
-
-  if (approved) {
-    let isNew = false;
-    if (!u) { u = newUser(email, name); db.users.push(u); isNew = true; }
-    u.blocked = false;
-    if (mapped?.plan === 'completo') u.plan = 'completo';
-    else if (mapped?.plan === 'essencial' && u.plan !== 'completo') u.plan = 'essencial';
-    if (mapped?.module && !u.modules.includes(mapped.module)) u.modules.push(mapped.module);
-    let link = null;
-    if (isNew || !u.passHash) {
-      u.resetToken = token(); u.resetExp = Date.now() + 7*24*60*60*1000;
-      link = `${APP_URL}/primeiro-acesso?token=${u.resetToken}`;
-      await sendWelcome(u, link);
-    }
-    if (orderId) db.processed.push(dedupeKey);
-    save();
-    // link só volta na resposta quando não há e-mail configurado (teste manual). Ver README.
-    return send(res, 200, { ok:true, action:'activated', email, plan:u.plan, modules:u.modules, ...(link && !emailConfigured() ? { firstAccessLink: link } : {}) });
+  const r = await applyPurchase({ email, name, items:[{ name:prodName, price }], approved, revoked,
+    dedupeKey: orderId ? `kiwify:${orderId}:${status}:${prodName}` : null });
+  if (r.body.action === 'ignored') r.body.status = status;
+  return send(res, r.code, r.body);
+}
+// Kirvano — formato oficial (help.kirvano.com): POST JSON, token no header
+// "Security-Token", event SALE_APPROVED/SALE_REFUNDED/SALE_CHARGEBACK/SALE_MED,
+// sale_id, customer{email,name}, products[{name,offer_name,price:"R$ 49,90",is_order_bump}],
+// total_price "R$ ...". Parser tolerante a variações comuns de campo.
+async function handleKirvanoWebhook(req, res, url) {
+  const body = await readBody(req);
+  const expected = process.env.KIRVANO_WEBHOOK_TOKEN;
+  if (expected) {
+    const got = req.headers['security-token'] || req.headers['x-kirvano-token'] || url.searchParams.get('token') || body.token || body.security_token;
+    if (got !== expected) return send(res, 401, { ok:false, error:'token inválido' });
   }
-  if (revoked) {
-    if (u) { u.blocked = true; Object.keys(db.sessions).forEach(t => { if (db.sessions[t] === u.id) delete db.sessions[t]; }); }
-    if (orderId) db.processed.push(dedupeKey);
-    save();
-    return send(res, 200, { ok:true, action:'blocked', email });
-  }
-  return send(res, 200, { ok:true, action:'ignored', status });
+  const data = body.data && typeof body.data === 'object' ? { ...body, ...body.data } : body;
+  const event = String(data.event || data.type || data.status || '').toUpperCase();
+  const customer = data.customer || data.buyer || data.Customer || {};
+  const email = String(customer.email || data.email || data.contactEmail || '').toLowerCase().trim();
+  const name = customer.name || customer.full_name || data.name || '';
+  if (!email) return send(res, 400, { ok:false, error:'e-mail não encontrado no payload' });
+  let products = data.products || data.items || (data.product ? [data.product] : []);
+  if (!Array.isArray(products)) products = [products];
+  const items = products.map(pr => typeof pr === 'string'
+    ? { name: pr, price: null }
+    : { name: [pr.offer_name, pr.name, pr.product_name, pr.title].filter(Boolean).join(' '), price: pr.price ?? pr.amount ?? pr.value, isBump: !!(pr.is_order_bump ?? pr.isOrderBump) });
+  if (!items.length) items.push({ name: data.product_name || data.offer_name || '', price: data.total_price ?? data.total ?? data.amount ?? data.fiscal?.total_value });
+  const saleId = String(data.sale_id || data.order_id || data.id || data.saleId || '');
+  const approved = ['SALE_APPROVED','SUBSCRIPTION_RENEWED','APPROVED','PAID'].includes(event) || event.includes('APPROVED');
+  const revoked = ['SALE_REFUNDED','SALE_CHARGEBACK','SALE_MED','SUBSCRIPTION_CANCELED','REFUNDED','CHARGEBACK','MED'].includes(event)
+    || event.includes('REFUND') || event.includes('CHARGEBACK');
+  const r = await applyPurchase({ email, name, items, approved, revoked,
+    dedupeKey: saleId ? `kirvano:${saleId}:${event}` : null });
+  if (r.body.action === 'ignored') r.body.event = event;
+  return send(res, r.code, r.body);
 }
 
 // ---------- servidor ----------
@@ -193,6 +245,7 @@ const server = http.createServer(async (req, res) => {
   const p = url.pathname;
   try {
     if (p === '/health') return send(res, 200, { ok:true });
+    if (p === '/webhook/kirvano' && req.method === 'POST') return handleKirvanoWebhook(req, res, url);
     if (p === '/webhook/kiwify' && req.method === 'POST') return handleWebhook(req, res, url);
 
     if (p === '/api/register' && req.method === 'POST') {
@@ -238,7 +291,10 @@ const server = http.createServer(async (req, res) => {
       if (u.blocked) return send(res, 403, { error:'acesso bloqueado' });
       const col = dm[1], itemId = dm[2];
       if (!COLLECTIONS.includes(col)) return send(res, 404, { error:'coleção inválida' });
-      if (!hasAccess(u, col)) return send(res, 403, { error:'upgrade', message:'Esse módulo é do Sobrou Completo.', checkout: CHECKOUT_COMPLETO });
+      if (!hasAccess(u, col)) {
+        if (col === 'driver') return send(res, 403, { error:'bump', message:'O Modo motorista é um adicional de R$ 14,90 (não entra no Essencial nem no Completo). Adicione o Sobrou Motorista para liberar.', checkout: CHECKOUT_MOTORISTA || null });
+        return send(res, 403, { error:'upgrade', message:'Esse módulo é do Sobrou Completo.', checkout: CHECKOUT_COMPLETO });
+      }
       if (req.method === 'GET') return send(res, 200, { items: u.data[col] });
       if (req.method === 'POST') {
         const body = await readBody(req);
