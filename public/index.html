@@ -34,7 +34,11 @@ let user=null, view='dashboard', month=new Date().toISOString().slice(0,7), cach
 const CATS=['Moradia','Mercado','Transporte','Saúde','Lazer','Assinaturas','Trabalho','Outros'];
 const MODULES=[['dashboard','Início'],['entries','Lançamentos'],['fixed','Contas fixas'],['annual','Ano'],
  ['goals','Metas'],['investments','Investimentos'],['cards','Cartão'],['debts','Dívidas'],['couple','Casal'],['driver','Motorista'],['accounts','Contas e bancos']];
-const COMPLETO=['goals','investments','cards','debts','couple','driver','accounts'];
+const COMPLETO=['goals','investments','cards','debts','couple','accounts']; // Motorista não entra no Completo: é bump nos dois planos
+const PAID=[...COMPLETO,'driver'];
+const MODULE_OF={debts:'dividas',cards:'cartao',driver:'motorista'};
+function locked(v){ if(v==='driver') return !user.modules.includes('motorista');
+ return COMPLETO.includes(v)&&user.plan!=='completo'&&!user.modules.includes(MODULE_OF[v]); }
 const FIELDS={goals:[['name','Nome da meta','text'],['target','Valor da meta (R$)','number'],['saved','Já guardado (R$)','number']],
  investments:[['name','Onde está investido','text'],['amount','Valor atual (R$)','number']],
  cards:[['name','Cartão','text'],['limit','Limite (R$)','number'],['bill','Fatura atual (R$)','number']],
@@ -75,7 +79,7 @@ async function firstAccess(){try{const t=new URLSearchParams(location.search).ge
 async function logout(){await api('/api/logout',{method:'POST'});user=null;authScreen('login');}
 
 function nav(){const n=$('#nav');n.style.display='flex';
- n.innerHTML=MODULES.map(([v,t])=>`<button class="${view===v?'on':''}" onclick="go('${v}')">${t}${COMPLETO.includes(v)&&user.plan!=='completo'?' 🔒':''}</button>`).join('')
+ n.innerHTML=MODULES.map(([v,t])=>`<button class="${view===v?'on':''}" onclick="go('${v}')">${t}${locked(v)?' 🔒':''}</button>`).join('')
  +`<button onclick="logout()">Sair</button>`;}
 function go(v){view=v;render();}
 function header(){return `<div class="row" style="border:0"><div style="display:flex;align-items:center;gap:10px">
@@ -84,9 +88,14 @@ function header(){return `<div class="row" style="border:0"><div style="display:
  <input type="month" value="${month}" style="width:auto;margin:0" onchange="month=this.value;render()"></div>`;}
 
 async function render(){ if(!user) return authScreen('login'); nav();
- if(COMPLETO.includes(view)&&user.plan!=='completo'&&!user.modules.includes({debts:'dividas',cards:'cartao',driver:'motorista'}[view])){
+ if(locked(view)){
+  if(view==='driver'){
+   $('#app').innerHTML=header()+`<div class="card center"><h2>Modo motorista é um adicional</h2>
+   <p class="muted">Descubra se você está ganhando ou pagando pra trabalhar: registre corridas, combustível e custos e veja seu lucro real por dia. O Sobrou Motorista é um adicional de R$ 14,90, pagamento único — ele não entra no Essencial nem no Completo.</p>
+   ${user.checkoutMotorista?`<p><a class="btn" style="display:inline-block;text-decoration:none" href="${user.checkoutMotorista}">Quero o Motorista — R$ 14,90</a></p>`
+    :'<p class="muted">Para liberar, adicione o Sobrou Motorista na compra ou fale com o suporte.</p>'}</div>`;return;}
   $('#app').innerHTML=header()+`<div class="card center"><h2>${TITLES[view]} é do Sobrou Completo</h2>
-  <p class="muted">Metas, reserva, investimentos, cartão, dívidas, casal, motorista e contas e bancos — tudo num lugar só, pagamento único.</p>
+  <p class="muted">Metas, reserva, investimentos, cartão, dívidas, casal e contas e bancos — tudo num lugar só, pagamento único.</p>
   <p><a class="btn" style="display:inline-block;text-decoration:none" href="${user.checkoutCompleto}">Quero o Completo — R$ 49,90</a></p></div>`;return;}
  try{ $('#app').innerHTML=header()+await VIEWS[view](); }
  catch(e){ $('#app').innerHTML=header()+`<div class="card"><p class="err">${esc(e.message)}</p></div>`; }
@@ -135,7 +144,7 @@ const VIEWS={
    return `<div class="row"><span>${m}</span><span class="muted">entrou ${fmt(inc)} · saiu ${fmt(out)}</span><b class="${inc-out>=0?'pos':'neg'}">${fmt(inc-out)}</b></div>`;});
   return `<div class="card"><h2>Visão anual ${year}</h2>${rows.join('')}</div>`;}
 };
-for(const col of COMPLETO){ VIEWS[col]=async()=>{const items=await load(col);const fields=FIELDS[col];
+for(const col of PAID){ VIEWS[col]=async()=>{const items=await load(col);const fields=FIELDS[col];
  return `<div class="card"><h2>${TITLES[col]}</h2>
  ${fields.map(([k,l,t])=>`<label>${l}</label><input id="f_${k}" type="${t}" ${t==='number'?'step="0.01"':''}>`).join('')}
  <button class="btn" onclick="addItem('${col}')">Adicionar</button></div>
